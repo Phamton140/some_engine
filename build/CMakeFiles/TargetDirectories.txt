@@ -1,0 +1,8 @@
+C:/Proyectos/some/build/CMakeFiles/SOME.dir
+C:/Proyectos/some/build/CMakeFiles/SOME_perft.dir
+C:/Proyectos/some/build/CMakeFiles/edit_cache.dir
+C:/Proyectos/some/build/CMakeFiles/rebuild_cache.dir
+C:/Proyectos/some/build/CMakeFiles/list_install_components.dir
+C:/Proyectos/some/build/CMakeFiles/install.dir
+C:/Proyectos/some/build/CMakeFiles/install/local.dir
+C:/Proyectos/some/build/CMakeFiles/install/strip.dir
