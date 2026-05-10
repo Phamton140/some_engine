@@ -30,19 +30,22 @@ ConceptScore PhaseManagerConcept::evaluate(const Board& board) const {
 
         // ── MODO APERTURA (rey no enrocado) ──
         if (!myCastled) {
+            // Penalizar a medida que se desarrolla el juego y el rey sigue en el centro
+            s -= 20; // Penalización base por rey en el centro
+            
+            // Penalizar más si se desarrollan piezas pero no se enroca (Carrera al Enroque)
+            // "Hacerlo pieza es secundario a enrocar lo antes posible"
+            if (myDev >= 2) s -= 30; // Si desarrollaste 2 o más y sigues sin enrocar
+            if (myDev == 4) s -= 50; // Peor si desarrollaste todo y no enrocaste
 
             // Penalizar movimientos prematuros de piezas pesadas
-            // (dama y torres que salieron antes del desarrollo completo)
             Bitboard queenBB = board.bitboard(c, QUEEN);
-            // Casillas iniciales de la dama
             Square queenHome = (c == WHITE) ? D1 : D8;
             bool queenMoved = !(queenBB & bb(queenHome));
             if (queenMoved && undeveloped >= 2) {
-                // Dama salió con ≥2 piezas menores sin desarrollar
                 s -= heavyPiecePenaltyPerUndeveloped * undeveloped;
             }
 
-            // Penalizar torres que se movieron antes del enroque
             Bitboard rookBB = board.bitboard(c, ROOK);
             Bitboard rookHome = (c == WHITE)
                 ? (bb(A1) | bb(H1)) : (bb(A8) | bb(H8));
@@ -51,17 +54,18 @@ ConceptScore PhaseManagerConcept::evaluate(const Board& board) const {
                 s -= heavyPiecePenaltyPerUndeveloped * (2 - rooksHome);
             }
 
-            // Bonus si el camino al enroque está despejado
+            // Compensación menor si al menos tienes derechos de enroque listos
             bool kingside = (board.castlingRights() & (c == WHITE ? WHITE_OO  : BLACK_OO))  != 0;
             bool queenside= (board.castlingRights() & (c == WHITE ? WHITE_OOO : BLACK_OOO)) != 0;
             if (kingside || queenside) {
-                s += castlingReadyBonus;
+                s += 15; // Un pequeño bono para no destruir la evaluación
             }
 
         } else {
             // ── MODO MEDIO JUEGO (rey enrocado) ──
+            s += 80; // BONO MASIVO POR ESTAR ENROCADO (Premio absoluto de la apertura)
 
-            // Bonus por haber enrocado mientras el rival no lo ha hecho
+            // Bonus extra por haber enrocado mientras el rival no lo ha hecho
             if (!theirCastled) {
                 s += castledVsUncastledBonus;
             }
@@ -178,13 +182,17 @@ ConceptScore OrdenLogicoConcept::evaluate(const Board& board) const {
         Score& s = (c == WHITE) ? cs.white : cs.black;
 
         if (ctx.phase == GamePhase::OPENING && !ctx.isCastled(c)) {
-            // Bonus por cada pieza menor desarrollada
-            s += ctx.devCount(c) * knightDevBonus / 2;
-
-            // Bonus adicional si el centro está ocupado
-            Bitboard myPawns = board.bitboard(c, PAWN);
-            Bitboard centerPawns = myPawns & Masks::CENTER_SQ;
-            s += popcount(centerPawns) * pawnCentralBonus;
+            // Ya no premiamos el desarrollo excesivo antes de enrocar.
+            // Misión 1 (Centro con peones) ya está cubierta por CenterControlConcept.
+            // Misión 2 es Enrocar. 
+        } else if (ctx.isCastled(c)) {
+            // Misión 3: Luego de estar enrocado, ocupar el centro con piezas es muy buena idea
+            Bitboard myKnights = board.bitboard(c, KNIGHT);
+            Bitboard myBishops = board.bitboard(c, BISHOP);
+            Bitboard centralMinor = (myKnights | myBishops) & (Masks::CENTER_SQ | Masks::CENTER_EXT);
+            
+            // Bono MASIVO estático por cada pieza menor dominando el centro después del enroque
+            s += popcount(centralMinor) * 35; 
         }
     }
 

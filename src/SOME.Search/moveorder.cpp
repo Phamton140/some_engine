@@ -56,6 +56,8 @@ void scoreMoves(MoveList& moves, const Board& board,
 
     Color us = board.sideToMove();
 
+    GameContext ctx = GameContext::build(board);
+
     for (int i = 0; i < moves.count; ++i) {
         Move& m = moves.moves[i];
         int score = 0;
@@ -66,10 +68,17 @@ void scoreMoves(MoveList& moves, const Board& board,
             score = MO_PROMO_QUEEN;
         } else if (m.isCapture() || m.isEnPassant()) {
             score = MO_WINNING_CAP + mvvLva(board, m);
+            // Aplicar castigos/bonos directos de SOM a capturas peligrosas en apertura
+            SOMClassification cls = SOMScorer::classify(board, m, ctx);
+            score += cls.orderingBonus / 1000; // Escalar para encajar con el MovePicker
         } else {
             // Killers y History básico
             if (killers.isKiller(m, ply)) score = MO_KILLER_1;
             else score = MO_HISTORY + history.get(us, m);
+            
+            // Integración Total de Ordo Magnus
+            SOMClassification cls = SOMScorer::classify(board, m, ctx);
+            score += cls.orderingBonus / 1000;
         }
         m.setScore(score);
     }

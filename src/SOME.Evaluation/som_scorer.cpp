@@ -108,6 +108,28 @@ bool SOMScorer::lateralPawnGainsTempo(const Board& board, Move m) {
 }
 
 // ──────────────────────────────────────────────
+// Regla de Inmunidad por Obstrucción (Economy of Times)
+// ──────────────────────────────────────────────
+static bool isExpelledByKnightTempo(const Board& board, Square queenSq, Color us) {
+    Color them = ~us;
+    Bitboard theirKnights = board.bitboard(them, KNIGHT);
+    Bitboard undevelopedRank = (them == WHITE) ? Masks::RANK_1 : Masks::RANK_8;
+    theirKnights &= undevelopedRank;
+
+    while (theirKnights) {
+        Square knightSq = popLsb(theirKnights);
+        Bitboard knightMoves = Attacks::knightAttacks(knightSq);
+        Bitboard themPieces = board.bitboard(them, PAWN) | board.bitboard(them, KNIGHT) | 
+                              board.bitboard(them, BISHOP) | board.bitboard(them, ROOK) | 
+                              board.bitboard(them, QUEEN) | board.bitboard(them, KING);
+        knightMoves &= ~themPieces;
+        Bitboard attacksToQueen = Attacks::knightAttacks(queenSq);
+        if (knightMoves & attacksToQueen) return true;
+    }
+    return false;
+}
+
+// ──────────────────────────────────────────────
 // classify: clasificación completa en 8 niveles
 // ──────────────────────────────────────────────
 SOMClassification SOMScorer::classify(const Board& board,
@@ -121,12 +143,12 @@ SOMClassification SOMScorer::classify(const Board& board,
     PieceType pt   = (piece != NO_PIECE) ? typeOf(piece) : NO_PIECE_TYPE;
     File     f     = fileOf(from); // columna de origen
 
-    // ── Enroque (Nivel 4 → prioridad especial en apertura) ─────────
+    // ── Enroque (Misión 2: Enrocar lo antes posible) ─────────
     if (m.isCastle()) {
         result.label        = SOMLabel::CASTLING;
-        result.hierarchy    = 4;
-        result.orderingBonus = MO_BASE[4];
-        result.evalBonus    = 30;
+        result.hierarchy    = 1;
+        result.orderingBonus = MO_BASE[1] + 1'000'000; // Prioridad casi absoluta
+        result.evalBonus    = 90; // Súper incentivo posicional
         return result;
     }
 
@@ -196,10 +218,24 @@ SOMClassification SOMScorer::classify(const Board& board,
 
         // Centro exacto (e4/d4/e5/d5) → Nivel 1
         if (isCenterOccupation(m, us)) {
+            // Regla: No romper el centro prematuramente contra el peón rival (evitar Apertura del Centro / Escandinava temprana)
+            bool isEarlyBreak = false;
+            if (us == WHITE && to == D4 && board.pieceAt(E5) == B_PAWN) isEarlyBreak = true;
+            if (us == BLACK && to == D5 && board.pieceAt(E4) == W_PAWN) isEarlyBreak = true;
+
+            if (isEarlyBreak && ctx.phase == GamePhase::OPENING && ctx.devCount(us) < 2) {
+                // Penalizar la ruptura si tenemos menos de 2 piezas desarrolladas
+                result.label        = SOMLabel::GENERAL;
+                result.hierarchy    = 5;
+                result.orderingBonus = MO_BASE[5];
+                result.evalBonus    = -10; 
+                return result;
+            }
+
             result.label        = SOMLabel::CENTRAL_PAWN;
             result.hierarchy    = 1;
             result.orderingBonus = MO_BASE[1];
-            result.evalBonus    = 80 + structPenalty; // Precedencia absoluta sobre piezas menores
+            result.evalBonus    = 35 + structPenalty; // Balanceado para priorizar caballos después del primer peón
             return result;
         }
 
@@ -269,30 +305,81 @@ SOMClassification SOMScorer::classify(const Board& board,
         if (us == WHITE && to == C3 && (board.pieceAt(C1) == W_BISHOP || board.pieceAt(F1) == W_BISHOP)) isHarmonicKnight = true;
         if (us == BLACK && to == C6 && (board.pieceAt(C8) == B_BISHOP || board.pieceAt(F8) == B_BISHOP)) isHarmonicKnight = true;
  
+        // Misión 3: Ocupar centro con piezas DESPUÉS del enroque
+        bool inCenter = (bb(to) & (Masks::CENTER_SQ | Masks::CENTER_EXT)) != 0;
+        int centerPieceBonus = 0;
+        int centerOrderBonus = 0;
+        if (inCenter) {
+            if (ctx.isCastled(us)) {
+                centerPieceBonus = 35;
+                centerOrderBonus = 250'000;
+            } else if (ctx.phase == GamePhase::OPENING) {
+                // Penalizar si salta al centro antes de enrocar (excepto desarrollo a c3/f3)
+                if (to == D4 || to == E4 || to == D5 || to == E5) {
+                    centerPieceBonus = -20;
+                    centerOrderBonus = -100'000;
+                }
+            }
+        }
+
         result.label        = isDev ? SOMLabel::KNIGHT_DEV : SOMLabel::GENERAL;
         result.hierarchy    = 2;
-        result.orderingBonus = MO_BASE[2] + (isHarmonicKnight ? 500'000 : 0);
-        result.evalBonus    = (isDev ? 15 : 0) + (isHarmonicKnight ? 10 : 0);
+        result.orderingBonus = MO_BASE[2] + (isHarmonicKnight ? 500'000 : 0) + centerOrderBonus;
+        result.evalBonus    = (isDev ? 30 : 0) + (isHarmonicKnight ? 10 : 0) + centerPieceBonus;
         return result;
     }
 
-    case BISHOP:
-        result.label        = isDevelopment(board, m, us)
-                              ? SOMLabel::BISHOP_DEV : SOMLabel::GENERAL;
+    case BISHOP: {
+        bool isDev = isDevelopment(board, m, us);
+        
+        // Misión 3: Ocupar centro con piezas DESPUÉS del enroque
+        bool inCenter = (bb(to) & (Masks::CENTER_SQ | Masks::CENTER_EXT)) != 0;
+        int centerPieceBonus = 0;
+        int centerOrderBonus = 0;
+        if (inCenter) {
+            if (ctx.isCastled(us)) {
+                centerPieceBonus = 30;
+                centerOrderBonus = 200'000;
+            } else if (ctx.phase == GamePhase::OPENING) {
+                if (to == D4 || to == E4 || to == D5 || to == E5) {
+                    centerPieceBonus = -15;
+                    centerOrderBonus = -80'000;
+                }
+            }
+        }
+
+        result.label        = isDev ? SOMLabel::BISHOP_DEV : SOMLabel::GENERAL;
         result.hierarchy    = 3;
-        result.orderingBonus = MO_BASE[3];
-        result.evalBonus    = isDevelopment(board, m, us) ? 12 : 0;
+        result.orderingBonus = MO_BASE[3] + centerOrderBonus;
+        result.evalBonus    = (isDev ? 25 : 0) + centerPieceBonus;
         return result;
+    }
 
     case QUEEN:
         // Nivel 6 en apertura (con penalización si desarrollo incompleto)
-        // En medio juego y final, score neutral
-        if (ctx.phase == GamePhase::OPENING && !ctx.isCastled(us)) {
+        // Regla: Inmunidad por Obstrucción (Economía de Tiempos)
+        if (ctx.phase == GamePhase::OPENING) {
             int undeveloped = 4 - ctx.devCount(us);
+            int queenPenalty = undeveloped * 10;
+            int orderBonus = MO_BASE[6] - undeveloped * 100'000;
+            
+            // Si la Dama captura y se centraliza tempranamente
+            if (m.isCapture() || isCenterOccupation(m, us)) {
+                // Verificar si el rival puede expulsarla ganando un tiempo con un caballo
+                if (isExpelledByKnightTempo(board, to, us)) {
+                    queenPenalty += 30; // Penalización severa por regalar tiempos (-1 tempo)
+                    orderBonus -= 200'000; 
+                } else {
+                    // Bono de centralización (Inmunidad por Obstrucción / Casilla segura)
+                    queenPenalty -= 20; 
+                    orderBonus += 150'000;
+                }
+            }
+            
             result.label        = SOMLabel::HEAVY_PIECE;
             result.hierarchy    = 6;
-            result.orderingBonus = MO_BASE[6] - undeveloped * 100'000;
-            result.evalBonus    = -undeveloped * 10;
+            result.orderingBonus = orderBonus;
+            result.evalBonus    = -queenPenalty;
         } else {
             result.label        = SOMLabel::GENERAL;
             result.hierarchy    = 6;
